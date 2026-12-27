@@ -6,6 +6,7 @@ Aura.timeTools = {
   timer: { running: false, remainingMs: 0, endsAt: 0, sound: "chime" },
   stopwatch: { running: false, startedAt: 0, elapsedMs: 0, sound: "soft", laps: [] },
   tickId: null,
+  tickIntervalMs: 0,
 
   init() {
     this.dialog = document.getElementById("time-tools-dialog");
@@ -17,23 +18,43 @@ Aura.timeTools = {
     this.updateTicking();
   },
 
+  reload() {
+    this.alarms = this.loadAlarms();
+    this.renderAlarms();
+    this.updateTicking();
+  },
+
   updateTicking() {
     const shouldTick = this.alarms.length > 0 || this.timer.running || this.stopwatch.running;
-    if (shouldTick && this.tickId === null) {
-      this.tickId = setInterval(() => this.tick(), 500);
+    const desiredInterval = this.stopwatch.running ? 100 : 500;
+    if (shouldTick && (this.tickId === null || this.tickIntervalMs !== desiredInterval)) {
+      if (this.tickId !== null) clearInterval(this.tickId);
+      this.tickIntervalMs = desiredInterval;
+      this.tickId = setInterval(() => this.tick(), desiredInterval);
     }
     if (!shouldTick && this.tickId !== null) {
       clearInterval(this.tickId);
       this.tickId = null;
+      this.tickIntervalMs = 0;
     }
   },
 
   bind() {
-    document.getElementById("time-tools-form")?.addEventListener("submit", event => event.preventDefault());
+    document.getElementById("time-tools-form")?.addEventListener("submit", event => {
+      if (event.submitter?.value !== "close") event.preventDefault();
+    });
     document.getElementById("alarm-add")?.addEventListener("click", () => this.addAlarm());
     document.getElementById("timer-start")?.addEventListener("click", () => this.startTimer());
     document.getElementById("timer-pause")?.addEventListener("click", () => this.pauseTimer());
     document.getElementById("timer-reset")?.addEventListener("click", () => this.resetTimer());
+    ["timer-minutes", "timer-seconds"].forEach(id => {
+      document.getElementById(id)?.addEventListener("input", () => {
+        if (!this.timer.running) {
+          this.timer.remainingMs = 0;
+          this.updateTimerDisplay();
+        }
+      });
+    });
     document.getElementById("stopwatch-start")?.addEventListener("click", () => this.startStopwatch());
     document.getElementById("stopwatch-pause")?.addEventListener("click", () => this.pauseStopwatch());
     document.getElementById("stopwatch-lap")?.addEventListener("click", () => this.lapStopwatch());
@@ -103,10 +124,15 @@ Aura.timeTools = {
     this.alarms.forEach(alarm => {
       const item = document.createElement("li");
       const label = document.createElement("span");
+      const timeEl = document.createElement("b");
+      timeEl.textContent = alarm.time;
+      const metaEl = document.createElement("small");
+      metaEl.textContent = `${this.formatDue(alarm.dueAt)} · ${alarm.sound}`;
+      label.append(timeEl, metaEl);
       const remove = document.createElement("button");
-      label.innerHTML = `<b>${alarm.time}</b><small>${this.formatDue(alarm.dueAt)} · ${alarm.sound}</small>`;
       remove.type = "button";
-      remove.innerHTML = `<svg aria-hidden="true"><use href="#i-trash"/></svg><span class="sr-only">Remove</span>`;
+      const trashHref = Aura.iconHref ? Aura.iconHref("trash") : "#default-i-trash";
+      remove.innerHTML = `<svg aria-hidden="true"><use href="${trashHref}"/></svg><span class="sr-only">Remove</span>`;
       remove.setAttribute("aria-label", `Remove alarm ${alarm.time}`);
       remove.addEventListener("click", () => {
         this.alarms = this.alarms.filter(item => item.id !== alarm.id);
@@ -147,11 +173,36 @@ Aura.timeTools = {
     this.updateTicking();
   },
 
+  showNotification(message) {
+    if (typeof document === "undefined") return;
+    let stack = document.getElementById("aura-toast-stack");
+    if (!stack) {
+      stack = document.createElement("div");
+      stack.id = "aura-toast-stack";
+      stack.className = "aura-toast-stack";
+      stack.setAttribute("role", "status");
+      stack.setAttribute("aria-live", "polite");
+      document.body.append(stack);
+    }
+    const toast = document.createElement("div");
+    toast.className = "aura-toast";
+    const text = document.createElement("span");
+    text.textContent = message;
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.textContent = "Dismiss";
+    const remove = () => toast.remove();
+    dismiss.addEventListener("click", remove);
+    toast.append(text, dismiss);
+    stack.append(toast);
+    setTimeout(remove, 8000);
+  },
+
   completeTimer() {
     const sound = this.timer.sound;
     this.resetTimer();
     this.playSound(sound);
-    alert("Timer complete.");
+    this.showNotification("Timer complete.");
   },
 
   startStopwatch() {
@@ -206,7 +257,9 @@ Aura.timeTools = {
       this.renderAlarms();
       due.forEach(alarm => {
         this.playSound(alarm.sound);
-        alert(`Alarm ${alarm.time}`);
+        const status = document.getElementById("alarm-status");
+        if (status) status.textContent = `Alarm ${alarm.time} rang.`;
+        this.showNotification(`Alarm ${alarm.time}`);
       });
     }
 
@@ -222,7 +275,14 @@ Aura.timeTools = {
 
   updateTimerDisplay() {
     const display = document.getElementById("timer-display");
-    if (display) display.textContent = this.formatDuration(this.timer.remainingMs);
+    if (!display) return;
+    let ms = this.timer.remainingMs;
+    if (!this.timer.running && ms === 0) {
+      const minutes = this.clampNumber(document.getElementById("timer-minutes")?.value, 0, 999);
+      const seconds = this.clampNumber(document.getElementById("timer-seconds")?.value, 0, 59);
+      ms = ((minutes * 60) + seconds) * 1000;
+    }
+    display.textContent = this.formatDuration(ms);
   },
 
   updateStopwatchDisplay() {

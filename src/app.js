@@ -43,10 +43,23 @@ window.Aura = window.Aura || {};
   const dialog = document.getElementById("settings-dialog");
   let syncReadyPromise = null;
   let syncUnsubscribe = null;
+  let syncPullUnsubscribe = null;
 
-  function setSyncStatus(message) {
+  function iconHref(name) {
+    const iconset = preferences.iconset || "default";
+    const clean = String(name || "")
+      .replace(/^#(default-|radix-)/, "")
+      .replace(/^#/, "")
+      .replace(/^i-/, "");
+    return `#${iconset}-i-${clean}`;
+  }
+  Aura.iconHref = iconHref;
+
+  function setSyncStatus(message, isError = false) {
     const status = document.getElementById("sync-status");
-    if (status) status.textContent = message;
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle("is-error", Boolean(isError));
   }
 
   function describeSyncError(error) {
@@ -58,6 +71,10 @@ window.Aura = window.Aura || {};
       .map(part => String(part).trim())
       .filter(Boolean);
 
+    if (error?.code === "42501") {
+      parts.push("Run supabase/user-settings.sql in Supabase SQL Editor to grant table access.");
+    }
+
     return parts.length ? parts.join(" | ") : JSON.stringify(error);
   }
 
@@ -68,12 +85,15 @@ window.Aura = window.Aura || {};
     return state.status || "Not signed in";
   }
 
-  function refreshAccountUi() {
+  function refreshAccountUi({ preserveStatus = false } = {}) {
+    const state = Aura.sync?.getState?.();
     const configured = Aura.sync?.isConfigured?.() === true;
     const user = Aura.sync?.getUser?.();
     const signedIn = Boolean(user);
 
-    setSyncStatus(syncStateMessage());
+    if (!preserveStatus) {
+      setSyncStatus(syncStateMessage(), Boolean(state?.lastError));
+    }
     [
       document.getElementById("login-email"),
       document.getElementById("login-password"),
@@ -83,29 +103,66 @@ window.Aura = window.Aura || {};
       if (control) control.disabled = !configured || signedIn;
     });
 
+    if (signedIn && controls?.loginPassword) {
+      controls.loginPassword.value = "";
+    }
+
+    const syncNowButton = document.getElementById("sync-now-button");
+    if (syncNowButton) syncNowButton.hidden = !signedIn;
+
     const logoutButton = document.getElementById("logout-button");
     if (logoutButton) logoutButton.hidden = !signedIn;
   }
 
+  function reloadSyncedState({ force = false } = {}) {
+    Object.assign(preferences, defaults, Aura.storage.get("preferences", {}));
+    syncSettings();
+    applyIconset();
+    Aura.widgets?.reload?.({ force });
+    Aura.shortcuts?.reload?.();
+    Aura.notes?.reload?.();
+    Aura.productivity?.reload?.();
+    Aura.atmosphere?.reload?.();
+    Aura.weather?.reload?.();
+    Aura.timeTools?.reload?.();
+    Aura.draggable?.reload?.(preferences.unlockWidgets);
+    applyIconset();
+  }
+
+  function bindSyncListeners() {
+    if (!syncUnsubscribe && Aura.sync?.onChange) {
+      syncUnsubscribe = Aura.sync.onChange(() => refreshAccountUi());
+    }
+    if (!syncPullUnsubscribe && Aura.sync?.onPull) {
+      syncPullUnsubscribe = Aura.sync.onPull(detail => reloadSyncedState({ force: Boolean(detail?.force) }));
+    }
+  }
+
   async function ensureSyncReady() {
+    bindSyncListeners();
     if (!syncReadyPromise) {
       syncReadyPromise = Promise.resolve(Aura.storage.ready?.()).then(() => {
-        if (!syncUnsubscribe && Aura.sync?.onChange) {
-          syncUnsubscribe = Aura.sync.onChange(() => refreshAccountUi());
+        bindSyncListeners();
+        if (Aura.sync?.isConfigured?.() && !Aura.sync?.client) {
+          syncReadyPromise = null;
         }
         return Aura.sync;
       });
     }
 
     const sync = await syncReadyPromise;
+    if (sync?.isConfigured?.() && !sync?.client) {
+      syncReadyPromise = null;
+    }
     refreshAccountUi();
     return sync;
   }
 
   function openSettings() {
-    dialog.showModal();
-    ensureSyncReady().catch(error => setSyncStatus(`Cloud sync unavailable: ${describeSyncError(error)}`));
+    if (!dialog.open) dialog.showModal();
+    ensureSyncReady().catch(error => setSyncStatus(`Cloud sync unavailable: ${describeSyncError(error)}`, true));
   }
+  Aura.openSettings = openSettings;
 
   let isTimePickerActive = false;
   document.addEventListener("focusin", event => {
@@ -165,7 +222,7 @@ window.Aura = window.Aura || {};
     visibleWidgets.insertAdjacentHTML("afterend", `
       <section class="account-panel" aria-labelledby="account-sync-title">
         <h3 id="account-sync-title">Account sync</h3>
-        <small>Sync preferences, scratchpad, tasks and focus history across devices.</small>
+        <small>Sync preferences, shortcuts, notes, tasks, atmosphere, weather location, alarms and layout across devices.</small>
         <input id="login-email" name="email" type="email" autocomplete="email" placeholder="Email">
         <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Password">
         <div class="account-actions">
@@ -173,7 +230,10 @@ window.Aura = window.Aura || {};
           <button id="signup-button" type="button">Create account</button>
         </div>
         <p id="sync-status" role="status">Sync not loaded</p>
-        <button id="logout-button" type="button" hidden>Log out</button>
+        <div class="account-actions">
+          <button id="sync-now-button" type="button" hidden>Sync now</button>
+          <button id="logout-button" type="button" hidden>Log out</button>
+        </div>
       </section>
     `);
   }
@@ -195,6 +255,7 @@ window.Aura = window.Aura || {};
     loginPassword: document.getElementById("login-password"),
     loginButton: document.getElementById("login-button"),
     signupButton: document.getElementById("signup-button"),
+    syncNowButton: document.getElementById("sync-now-button"),
     logoutButton: document.getElementById("logout-button")
   };
   const preferenceControls = [controls.clock, controls.temp, controls.engine, controls.weather, controls.scratchpad, controls.unlockWidgets, controls.iconset].filter(Boolean);
@@ -210,20 +271,6 @@ window.Aura = window.Aura || {};
     if (controls.weatherLocation) controls.weatherLocation.value = Aura.weather?.getLocation?.().location || Aura.config.weather.location;
   }
 
-  async function persistCurrentSyncValues() {
-    const sync = await ensureSyncReady();
-    if (!sync?.getUser?.()) return;
-
-    Aura.storage.setLocalOnly("preferences", preferences);
-    Aura.storage.setLocalOnly("scratchpad", document.getElementById("scratchpad")?.value || Aura.storage.get("scratchpad", ""));
-    Aura.storage.setLocalOnly("tasks", Array.isArray(Aura.productivity?.tasks) ? Aura.productivity.tasks : Aura.storage.get("tasks", []));
-    Aura.storage.setLocalOnly("focus-history", Array.isArray(Aura.productivity?.history) ? Aura.productivity.history : Aura.storage.get("focus-history", []));
-
-    setSyncStatus("Saving sync data…");
-    await sync.pushLocal();
-    refreshAccountUi();
-  }
-
   function getCredentials() {
     return {
       email: controls.loginEmail?.value.trim() || "",
@@ -234,20 +281,43 @@ window.Aura = window.Aura || {};
   async function handleAuth(action) {
     const { email, password } = getCredentials();
     if (!email || !password) {
-      setSyncStatus("Enter email and password.");
+      setSyncStatus("Enter email and password.", true);
+      refreshAccountUi({ preserveStatus: true });
       return;
     }
+
+    if (controls.loginButton) controls.loginButton.disabled = true;
+    if (controls.signupButton) controls.signupButton.disabled = true;
 
     try {
       setSyncStatus(action === "signUp" ? "Creating account…" : "Logging in…");
       const sync = await ensureSyncReady();
       if (!sync?.[action]) throw new Error("Cloud sync is unavailable.");
       await sync[action](email, password);
-      await persistCurrentSyncValues();
+      reloadSyncedState({ force: true });
       refreshAccountUi();
     } catch (error) {
-      setSyncStatus(describeSyncError(error) || "Auth failed.");
+      const hasRecordedError = Boolean(Aura.sync?.getState?.()?.lastError);
+      if (!hasRecordedError) {
+        setSyncStatus(describeSyncError(error) || "Auth failed.", true);
+      }
+      refreshAccountUi({ preserveStatus: !hasRecordedError });
+    }
+  }
+
+  async function handleSyncNow() {
+    try {
+      setSyncStatus("Syncing…");
+      const sync = await ensureSyncReady();
+      await sync?.syncNow?.();
+      reloadSyncedState({ force: true });
       refreshAccountUi();
+    } catch (error) {
+      const hasRecordedError = Boolean(Aura.sync?.getState?.()?.lastError);
+      if (!hasRecordedError) {
+        setSyncStatus(describeSyncError(error) || "Sync failed.", true);
+      }
+      refreshAccountUi({ preserveStatus: !hasRecordedError });
     }
   }
 
@@ -258,12 +328,17 @@ window.Aura = window.Aura || {};
       await sync?.signOut?.();
       refreshAccountUi();
     } catch (error) {
-      setSyncStatus(describeSyncError(error) || "Logout failed.");
+      const hasRecordedError = Boolean(Aura.sync?.getState?.()?.lastError);
+      if (!hasRecordedError) {
+        setSyncStatus(describeSyncError(error) || "Logout failed.", true);
+      }
+      refreshAccountUi({ preserveStatus: !hasRecordedError });
     }
   }
 
   Aura.accountSignIn = () => handleAuth("signIn");
   Aura.accountSignUp = () => handleAuth("signUp");
+  Aura.accountSyncNow = () => handleSyncNow();
   Aura.accountSignOut = () => handleLogout();
 
   controls.loginButton?.addEventListener("click", event => {
@@ -274,15 +349,29 @@ window.Aura = window.Aura || {};
     event.preventDefault();
     handleAuth("signUp");
   });
-  controls.loginPassword?.addEventListener("keydown", event => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      handleAuth("signIn");
-    }
+  [controls.loginEmail, controls.loginPassword].forEach(input => {
+    input?.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        handleAuth("signIn");
+      }
+    });
+  });
+  controls.syncNowButton?.addEventListener("click", event => {
+    event.preventDefault();
+    handleSyncNow();
   });
   controls.logoutButton?.addEventListener("click", event => {
     event.preventDefault();
     handleLogout();
+  });
+  document.getElementById("reset-widget-layout")?.addEventListener("click", () => {
+    Aura.draggable?.resetLayout?.();
+  });
+  dialog.querySelector("form")?.addEventListener("submit", event => {
+    if (event.submitter?.value !== "close") {
+      event.preventDefault();
+    }
   });
 
   preferenceControls.forEach(control => control.addEventListener("change", () => {
@@ -334,6 +423,13 @@ window.Aura = window.Aura || {};
   });
   iconsetObserver.observe(document.body, { childList: true, subtree: true });
 
+  controls.weatherLocation?.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      controls.weatherLocationSave?.click();
+    }
+  });
+
   controls.weatherLocationSave?.addEventListener("click", async () => {
     const status = controls.weatherLocationStatus;
     try {
@@ -365,7 +461,7 @@ window.Aura = window.Aura || {};
       if (dialog.open) dialog.close();
       if (document.getElementById("time-tools-dialog")?.open) document.getElementById("time-tools-dialog").close();
     }
-    if (event.key === "/" && resolveViewName(location.hash.slice(1)) === "home" && !isEditableTarget(event.target)) {
+    if (event.key === "/" && resolveViewName(location.hash.slice(1)) === "home" && !isEditableTarget(event.target) && !dialog.open && !document.getElementById("time-tools-dialog")?.open) {
       event.preventDefault();
       document.getElementById("search-input").focus();
     }
@@ -377,4 +473,12 @@ window.Aura = window.Aura || {};
   Aura.search.init(preferences);
   Aura.widgets.init(preferences, savePreferences);
   Aura.atmosphere.init(preferences);
+
+  addEventListener("storage", event => {
+    if (event.key && event.key.startsWith(Aura.storage.prefix) && event.key !== Aura.sync?.dirtyStorageKey) {
+      reloadSyncedState();
+    }
+  });
+
+  ensureSyncReady().catch(error => setSyncStatus(`Cloud sync unavailable: ${describeSyncError(error)}`, true));
 })();

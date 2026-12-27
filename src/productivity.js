@@ -319,5 +319,12 @@ Aura.productivity = {
     this.renderTimer();
     this.renderStats();
     this.renderTasks();
+  },
+  reload() {
+    this.tasks = Aura.storage.get("tasks", []);
+    if (!Array.isArray(this.tasks)) this.tasks = [];
+    this.history = this.loadHistory();
+    this.renderStats();
+    this.renderTasks();
   }
 };

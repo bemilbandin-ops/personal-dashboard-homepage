@@ -9,6 +9,12 @@ Aura.notes = {
     this.status = document.getElementById("save-status");
     this.items = this.load();
     document.getElementById("save-note-library")?.addEventListener("click", () => this.saveCurrent());
+    document.getElementById("library-search")?.addEventListener("input", () => this.render());
+    this.render();
+  },
+
+  reload() {
+    this.items = this.load();
     this.render();
   },
 
@@ -33,9 +39,11 @@ Aura.notes = {
     }
 
     const firstLine = content.split("\n").find(Boolean)?.slice(0, 48) || "Untitled note";
-    const title = prompt("Note title", firstLine) || firstLine;
+    const prompted = prompt("Note title", firstLine);
+    if (prompted === null) return;
+    const title = prompted.trim() || firstLine;
     const now = new Date().toISOString();
-    this.items = [{ id: this.makeId(), title: title.trim() || "Untitled note", content, createdAt: now, updatedAt: now }, ...this.items].slice(0, 100);
+    this.items = [{ id: this.makeId(), title, content, createdAt: now, updatedAt: now }, ...this.items].slice(0, 100);
     const saved = this.saveAll();
     this.render();
     this.setStatus(saved ? "Saved to library" : "Not saved");
@@ -75,15 +83,20 @@ Aura.notes = {
     heading.textContent = "Saved Notes";
     root.append(heading);
 
-    if (!this.items.length) {
+    const query = document.getElementById("library-search")?.value?.trim().toLowerCase() || "";
+    const matches = query
+      ? this.items.filter(note => `${note.title} ${note.content}`.toLowerCase().includes(query))
+      : this.items;
+
+    if (!matches.length) {
       const empty = document.createElement("p");
       empty.className = "empty-state";
-      empty.textContent = "No saved notes yet.";
+      empty.textContent = query ? "No matching notes." : "No saved notes yet.";
       root.append(empty);
       return;
     }
 
-    this.items.forEach(note => {
+    matches.forEach(note => {
       const card = document.createElement("article");
       card.className = "library-note";
       const title = document.createElement("strong");

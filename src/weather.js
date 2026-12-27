@@ -18,6 +18,19 @@ Aura.weather = {
     this.timer = setInterval(() => this.refresh(), this.refreshMs);
   },
 
+  reload() {
+    const loc = this.getLocation();
+    const sameLocation = this.current?.location === loc.location
+      && this.current?.latitude === loc.latitude
+      && this.current?.longitude === loc.longitude;
+    if (!sameLocation) {
+      Aura.storage?.setLocalOnly?.(this.cacheKey, null);
+      this.current = this.getFallback("Loading weather…", "loading");
+      this.notify();
+      this.refresh(true);
+    }
+  },
+
   subscribe(listener) {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -132,6 +145,8 @@ Aura.weather = {
 
     return {
       location: location.location,
+      latitude: location.latitude,
+      longitude: location.longitude,
       tempC: this.round(current.temperature_2m),
       condition: this.describe(code),
       weatherCode: code,
@@ -204,7 +219,11 @@ Aura.weather = {
   },
 
   formatForecastDay(date) {
-    return new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(new Date(date));
+    const parts = String(date).split("-").map(Number);
+    const parsed = parts.length === 3 && parts.every(Number.isFinite)
+      ? new Date(parts[0], parts[1] - 1, parts[2], 12)
+      : new Date(date);
+    return new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(parsed);
   },
 
   getFallback(condition, status, error = null) {

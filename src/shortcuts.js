@@ -12,16 +12,71 @@ Aura.launcher = {
 Aura.shortcuts = {
   items: [],
   editingId: null,
+  validIcons: ["cloud", "code", "play", "headphones", "mail", "design", "home", "spark", "folder", "help", "flag", "note", "clock"],
+  validColors: ["neutral", "red", "green", "blue", "purple"],
+  normalizeTarget(target, type = "web") {
+    const raw = typeof target === "string" ? target.trim() : "";
+    if (!raw) return "";
+    if (type === "windows") {
+      return raw.replace(/^"(.*)"$/, "$1").trim();
+    }
+    if (/\s/.test(raw)) return "";
+    if (/^(?:javascript|data|vbscript):/i.test(raw)) return "";
+    if (raw.startsWith("//")) {
+      const candidate = `https:${raw}`;
+      if (typeof URL === "function") {
+        try {
+          return new URL(candidate).hostname ? candidate : "";
+        } catch {
+          return "";
+        }
+      }
+      return /^\/\/[^\s/?#]+/.test(raw) ? candidate : "";
+    }
+    if (/^https?:\/\//i.test(raw)) {
+      if (typeof URL === "function") {
+        try {
+          return new URL(raw).hostname ? raw : "";
+        } catch {
+          return "";
+        }
+      }
+      return /^https?:\/\/[^\s/?#]+/i.test(raw) ? raw : "";
+    }
+    if (/^(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?::\d{1,5})?(?:[/?#].*)?$/i.test(raw)) {
+      return `http://${raw}`;
+    }
+    if (/^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z]{2,}(?::\d{1,5})?(?:[/?#].*)?$/i.test(raw)) {
+      return `https://${raw}`;
+    }
+    if (/^[a-z][a-z\d+.-]*:/i.test(raw)) {
+      return raw;
+    }
+    return "";
+  },
+  normalizeIcon(icon, type = "web") {
+    const candidate = typeof icon === "string" ? icon.trim() : "";
+    if (this.validIcons.includes(candidate)) return candidate;
+    return type === "windows" ? "folder" : "cloud";
+  },
+  normalizeColor(color) {
+    const candidate = typeof color === "string" ? color.trim() : "";
+    return this.validColors.includes(candidate) ? candidate : "neutral";
+  },
   normalize(items) {
-    return (Array.isArray(items) ? items : []).map(item => ({
-      id: typeof item?.id === "string" && item.id.trim() ? item.id.trim() : crypto.randomUUID(),
-      title: typeof item?.title === "string" ? item.title.trim() : "",
-      type: item?.type === "windows" ? "windows" : "web",
-      target: typeof item?.target === "string" ? item.target.trim() : "",
-      showOnHome: item?.showOnHome !== false,
-      icon: typeof item?.icon === "string" && item.icon.trim() ? item.icon.trim() : (item?.type === "windows" ? "folder" : "cloud"),
-      color: typeof item?.color === "string" && item.color.trim() ? item.color.trim() : "neutral"
-    })).filter(item => item.title && item.target);
+    return (Array.isArray(items) ? items : []).map(item => {
+      const type = item?.type === "windows" ? "windows" : "web";
+      const rawTarget = typeof item?.target === "string" ? item.target.trim() : "";
+      return {
+        id: typeof item?.id === "string" && item.id.trim() ? item.id.trim() : crypto.randomUUID(),
+        title: typeof item?.title === "string" ? item.title.trim() : "",
+        type,
+        target: this.normalizeTarget(rawTarget, type),
+        showOnHome: item?.showOnHome !== false,
+        icon: this.normalizeIcon(item?.icon, type),
+        color: this.normalizeColor(item?.color)
+      };
+    }).filter(item => item.title && item.target);
   },
   load() {
     return this.normalize(Aura.storage.get("shortcuts", Aura.config.spaces));
@@ -30,15 +85,18 @@ Aura.shortcuts = {
     return Aura.storage.set("shortcuts", this.normalize(items));
   },
   validate(item) {
-    if (!item.title?.trim() || !item.target?.trim()) return false;
-    return item.type === "windows"
-      ? /^[a-z]:[\\/].*\.(?:exe|lnk)$/i.test(item.target)
-      : /^(?!javascript:|data:|vbscript:)[a-z][a-z\d+.-]*:/i.test(item.target);
+    if (!item?.title?.trim()) return false;
+    const type = item?.type === "windows" ? "windows" : "web";
+    const normalized = this.normalizeTarget(item?.target, type);
+    if (!normalized) return false;
+    return type === "windows"
+      ? /^[a-z]:[\\/].*\.(?:exe|lnk)$/i.test(normalized)
+      : true;
   },
   upsert(input) {
     if (!this.validate(input)) return input.type === "windows"
       ? "Enter a name and an absolute .exe or .lnk path."
-      : "Enter a name and a full URL or registered app link.";
+      : "Enter a name and a valid URL (like google.com) or app link.";
     const record = this.normalize([{ ...input, id: this.editingId || crypto.randomUUID() }])[0];
     const nextItems = this.editingId
       ? this.items.map(item => item.id === this.editingId ? record : item)
@@ -51,11 +109,12 @@ Aura.shortcuts = {
   },
   remove(id) {
     this.items = this.items.filter(item => item.id !== id);
+    if (this.editingId === id) this.clearEditor();
     this.save(this.items);
     this.renderAll();
   },
   homeItems() {
-    return this.items.filter(item => item.showOnHome).slice(0, 6);
+    return this.items.filter(item => item.showOnHome);
   },
   targetFor(item) {
     if (item.type === "windows") return Aura.launcher?.urlFor?.(item.target) || "";
@@ -67,11 +126,13 @@ Aura.shortcuts = {
     this.homeItems().forEach(item => {
       const href = this.targetFor(item);
       const card = document.createElement(href ? "a" : "div");
-      card.className = "space-card" + (item.color && item.color !== "neutral" ? " " + item.color : "");
+      const color = this.normalizeColor(item.color);
+      card.className = "space-card" + (color !== "neutral" ? " " + color : "");
       if (href) card.href = href;
       const mark = document.createElement("span");
-      const iconName = item.icon || (item.type === "windows" ? "folder" : "cloud");
-      mark.innerHTML = `<svg aria-hidden="true"><use href="#i-${iconName}"/></svg>`;
+      const iconName = this.normalizeIcon(item.icon, item.type);
+      const hrefIcon = Aura.iconHref ? Aura.iconHref(iconName) : `#default-i-${iconName}`;
+      mark.innerHTML = `<svg aria-hidden="true"><use href="${hrefIcon}"/></svg>`;
       const title = document.createElement("b");
       title.textContent = item.title;
       card.append(mark, title);
@@ -92,9 +153,15 @@ Aura.shortcuts = {
     label.textContent = "Add Shortcut";
     add.append(mark, label);
     add.addEventListener("click", () => {
+      this.clearEditor();
       const dialog = document.getElementById("settings-dialog");
-      if (!dialog.open) dialog.showModal();
-      requestAnimationFrame(() => document.getElementById("shortcut-title")?.focus());
+      if (Aura.openSettings) Aura.openSettings();
+      else if (!dialog.open) dialog.showModal();
+      requestAnimationFrame(() => {
+        const input = document.getElementById("shortcut-title");
+        input?.scrollIntoView({ behavior: "smooth", block: "center" });
+        input?.focus();
+      });
     });
     root.append(add);
   },
@@ -133,11 +200,12 @@ Aura.shortcuts = {
     this.items.forEach(item => {
       const row = document.createElement("div");
       row.className = "shortcut-settings-row";
+      row.classList.toggle("is-editing", item.id === this.editingId);
       const details = document.createElement("span");
       const title = document.createElement("b");
       title.textContent = item.title;
       const target = document.createElement("small");
-      target.textContent = item.target;
+      target.textContent = item.showOnHome ? item.target : `${item.target} · Library only`;
       details.append(title, target);
       const actions = document.createElement("span");
       const edit = document.createElement("button");
@@ -160,9 +228,23 @@ Aura.shortcuts = {
     this.renderLibrary();
     this.renderSettings();
   },
+  reload() {
+    this.items = this.load();
+    this.editingId = null;
+    this.renderAll();
+    this.updatePreview();
+  },
+  updateTargetPlaceholder() {
+    const type = document.getElementById("shortcut-type")?.value || "web";
+    const targetInput = document.getElementById("shortcut-target");
+    if (targetInput) {
+      targetInput.placeholder = type === "windows" ? "C:\\Path\\App.exe" : "www.google.com or https://…";
+    }
+  },
   updatePreview() {
-    const icon = document.getElementById("shortcut-icon")?.value || "cloud";
-    const color = document.getElementById("shortcut-color")?.value || "neutral";
+    const type = document.getElementById("shortcut-type")?.value || "web";
+    const icon = this.normalizeIcon(document.getElementById("shortcut-icon")?.value, type);
+    const color = this.normalizeColor(document.getElementById("shortcut-color")?.value);
     const preview = document.getElementById("shortcut-preview");
     if (!preview) return;
 
@@ -173,8 +255,8 @@ Aura.shortcuts = {
 
     const use = preview.querySelector("use");
     if (use) {
-      const iconset = Aura.storage.get("preferences", {}).iconset || "default";
-      use.setAttribute("href", `#${iconset}-i-${icon}`);
+      const hrefIcon = Aura.iconHref ? Aura.iconHref(icon) : `#${Aura.storage.get("preferences", {}).iconset || "default"}-i-${icon}`;
+      use.setAttribute("href", hrefIcon);
     }
   },
   edit(item) {
@@ -183,10 +265,17 @@ Aura.shortcuts = {
     document.getElementById("shortcut-type").value = item.type;
     document.getElementById("shortcut-target").value = item.target;
     document.getElementById("shortcut-home").checked = item.showOnHome;
-    document.getElementById("shortcut-icon").value = item.icon || (item.type === "windows" ? "folder" : "cloud");
-    document.getElementById("shortcut-color").value = item.color || "neutral";
+    document.getElementById("shortcut-icon").value = this.normalizeIcon(item.icon, item.type);
+    document.getElementById("shortcut-color").value = this.normalizeColor(item.color);
     document.getElementById("shortcut-error").textContent = "";
+    const saveButton = document.getElementById("shortcut-save");
+    if (saveButton) saveButton.textContent = "Update";
+    this.updateTargetPlaceholder();
     this.updatePreview();
+    this.renderSettings();
+    const titleInput = document.getElementById("shortcut-title");
+    titleInput?.scrollIntoView({ behavior: "smooth", block: "center" });
+    titleInput?.focus();
   },
   clearEditor() {
     this.editingId = null;
@@ -197,11 +286,16 @@ Aura.shortcuts = {
     document.getElementById("shortcut-icon").value = "cloud";
     document.getElementById("shortcut-color").value = "neutral";
     document.getElementById("shortcut-error").textContent = "";
+    const saveButton = document.getElementById("shortcut-save");
+    if (saveButton) saveButton.textContent = "Add Shortcut";
+    this.updateTargetPlaceholder();
     this.updatePreview();
+    this.renderSettings();
   },
   init() {
     this.items = this.load();
-    document.getElementById("shortcut-save").addEventListener("click", () => {
+    const saveButton = document.getElementById("shortcut-save");
+    saveButton.addEventListener("click", () => {
       const error = this.upsert({
         title: document.getElementById("shortcut-title").value,
         type: document.getElementById("shortcut-type").value,
@@ -213,6 +307,14 @@ Aura.shortcuts = {
       document.getElementById("shortcut-error").textContent = error;
       if (!error) this.clearEditor();
     });
+    ["shortcut-title", "shortcut-target"].forEach(id => {
+      document.getElementById(id)?.addEventListener("keydown", event => {
+        if (event.key === "Enter" && !event.isComposing) {
+          event.preventDefault();
+          saveButton.click();
+        }
+      });
+    });
     document.getElementById("shortcut-cancel").addEventListener("click", () => this.clearEditor());
     document.getElementById("shortcut-icon").addEventListener("change", () => this.updatePreview());
     document.getElementById("shortcut-color").addEventListener("change", () => this.updatePreview());
@@ -223,9 +325,11 @@ Aura.shortcuts = {
       } else {
         if (iconSelect.value === "folder") iconSelect.value = "cloud";
       }
+      this.updateTargetPlaceholder();
       this.updatePreview();
     });
     document.getElementById("library-search").addEventListener("input", () => this.renderLibrary());
+    this.updateTargetPlaceholder();
     this.renderAll();
     this.updatePreview();
   }

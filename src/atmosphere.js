@@ -24,15 +24,19 @@ Aura.atmosphere = {
       preset: Object.hasOwn(this.presets, value.preset) ? value.preset : "ether"
     };
   },
-  apply(next = {}) {
+  apply(next = {}, { persist = true } = {}) {
     this.state = this.normalize({ ...this.state, ...next });
-    Aura.storage.set("atmosphere", this.state);
+    if (persist) Aura.storage.set("atmosphere", this.state);
     document.body.dataset.intensity = this.state.intensity;
     document.body.dataset.atmosphereEnabled = this.state.enabled;
     if (this.canvas) this.canvas.hidden = !this.state.enabled;
     this.renderControls();
     if (this.state.enabled && !document.hidden) this.start();
     else this.stop();
+  },
+  reload() {
+    const stored = Aura.storage.get("atmosphere", null);
+    this.apply(stored || this.defaults, { persist: false });
   },
   renderControls() {
     document.getElementById("atmosphere-enabled").checked = this.state.enabled;
@@ -186,6 +190,6 @@ Aura.atmosphere = {
     this.initWebGL();
     const stored = Aura.storage.get("atmosphere", null);
     this.state = this.normalize(stored || { intensity: preferences.intensity });
-    this.apply();
+    this.apply({}, { persist: false });
   }
 };

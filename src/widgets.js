@@ -16,6 +16,8 @@ Aura.widgets = {
     this.weatherCard = document.getElementById("weather");
     this.notes.value = Aura.storage.get("scratchpad", "Buy groceries");
     this.notes.addEventListener("input", () => this.queueSave());
+    this.notes.addEventListener("blur", () => this.flushSave());
+    addEventListener("pagehide", () => this.flushSave());
     this.updateClock();
     this.updateActiveSession();
     this.timer = setInterval(() => {
@@ -62,7 +64,10 @@ Aura.widgets = {
     this.weatherCard?.setAttribute("aria-label", this.forecastOpen ? "Hide weather forecast" : "Show weather forecast");
 
     const iconUse = document.querySelector("#weather-icon use");
-    if (iconUse) iconUse.setAttribute("href", `#${weather.icon || "i-cloud"}`);
+    if (iconUse) {
+      const iconName = weather.icon || "i-cloud";
+      iconUse.setAttribute("href", Aura.iconHref ? Aura.iconHref(iconName) : `#default-${iconName}`);
+    }
 
     this.renderForecast(weather.forecast || []);
   },
@@ -92,8 +97,12 @@ Aura.widgets = {
       const label = document.createElement("span");
       const summary = document.createElement("b");
       const temp = document.createElement("small");
-      const high = Number.isFinite(day.highC) ? Math.round(day.highC) : "--";
-      const low = Number.isFinite(day.lowC) ? Math.round(day.lowC) : "--";
+      const convertTemp = value => {
+        if (!Number.isFinite(value)) return "--";
+        return this.preferences.isCelsius ? Math.round(value) : Math.round(value * 9 / 5 + 32);
+      };
+      const high = convertTemp(day.highC);
+      const low = convertTemp(day.lowC);
       const rain = Number.isFinite(day.rainMm) ? day.rainMm : "--";
 
       label.textContent = day.label;
@@ -105,9 +114,11 @@ Aura.widgets = {
     });
   },
   toggleForecast(event) {
+    if (Aura.draggable?.justDragged) return;
     this.forecastOpen = !this.forecastOpen;
     this.weatherCard?.setAttribute("aria-expanded", String(this.forecastOpen));
     this.renderWeather();
+    Aura.draggable?.updateContainerMinHeight?.();
 
     if (event?.metaKey || event?.ctrlKey || event?.shiftKey || event?.altKey) {
       Aura.weather?.refresh?.(true);
@@ -118,9 +129,25 @@ Aura.widgets = {
     this.status.classList.add("saving");
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
       this.status.textContent = Aura.storage.set("scratchpad", this.notes.value) ? "Saved" : "Not saved";
       this.status.classList.remove("saving");
     }, 500);
+  },
+  flushSave() {
+    if (!this.saveTimer || !this.notes) return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    this.status.textContent = Aura.storage.set("scratchpad", this.notes.value) ? "Saved" : "Not saved";
+    this.status.classList.remove("saving");
+  },
+  reload({ force = false } = {}) {
+    if (this.notes && (force || document.activeElement !== this.notes)) {
+      this.notes.value = Aura.storage.get("scratchpad", "Buy groceries");
+    }
+    this.updateClock();
+    this.renderWeather();
+    this.applyVisibility();
   },
   applyVisibility() {
     document.getElementById("weather").hidden = !this.preferences.showWeather;

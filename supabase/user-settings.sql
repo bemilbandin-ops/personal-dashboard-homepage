@@ -8,6 +8,9 @@ create table if not exists public.user_settings (
 
 alter table public.user_settings enable row level security;
 
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.user_settings to authenticated;
+
 create policy "Users can read own settings"
 on public.user_settings
 for select

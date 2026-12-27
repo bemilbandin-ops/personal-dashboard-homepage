@@ -2,7 +2,18 @@ window.Aura = window.Aura || {};
 
 Aura.storage = {
   prefix: "aura:",
-  syncKeys: new Set(["preferences", "scratchpad", "tasks", "focus-history"]),
+  syncKeys: new Set([
+    "preferences",
+    "shortcuts",
+    "scratchpad",
+    "notes-library",
+    "tasks",
+    "focus-history",
+    "atmosphere",
+    "weather:location",
+    "time-tools:alarms",
+    "widgets-layout"
+  ]),
   _readyPromise: null,
   _syncScriptPromise: null,
   _fullKey(key) {
@@ -72,7 +83,11 @@ Aura.storage = {
       this._readyPromise = (async () => {
         await this.loadSyncScript();
         await Aura.sync?.init?.();
+        if (Aura.sync?.isConfigured?.() && !Aura.sync?.client) {
+          this._readyPromise = null;
+        }
       })().catch(error => {
+        this._readyPromise = null;
         console.warn("Aura sync could not initialize", error);
       });
     }
